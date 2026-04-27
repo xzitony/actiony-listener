@@ -1,0 +1,7 @@
+.DS_Store
+/.venv
+__pycache__/listener.cpython-312.pyc
+ListenerBar/listener.err
+ListenerBar/listener.log
+ListenerBar/listener.zip
+ListenerBar/ListenerBar.app/Contents/MacOS/ListenerBar

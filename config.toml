@@ -1,0 +1,34 @@
+# config.toml — listener daemon settings
+
+# ---------- audio ----------
+device_name = "UMC404HD"   # substring match against input device name
+channel = 2                # 0-indexed; channel 1 on the Behringer = index 0
+sample_rate = 16000        # Whisper expects 16k; do not change
+block_seconds = 0.5
+
+# ---------- VAD ----------
+vad_threshold = 0.35        # raise toward 0.6-0.7 if it's triggering on noise
+min_speech_seconds = 0.5
+max_segment_seconds = 45.0
+silence_seconds = 1.2      # silence before closing a segment
+
+# ---------- whisper ----------
+# On M1 Max with 32GB, "large-v3" is comfortable. Try "large-v3-turbo" for ~2x speed.
+whisper_model = "large-v3"
+whisper_device = "auto"
+whisper_compute_type = "auto"
+whisper_language = "en"
+
+# ---------- ollama ----------
+ollama_url = "http://localhost:11434"
+ollama_model = "qwen2.5:14b"   # 9GB-ish at Q4. Bump to "qwen2.5:32b" for better edge cases.
+extraction_prompt_path = "prompts/extract.txt"
+
+# ---------- output ----------
+db_path = "~/.listener/items.db"
+write_to_reminders = true
+reminders_list_name = "Listener"
+
+# ---------- logging ----------
+log_level = "INFO"
+heartbeat_seconds = 30.0    # periodic liveness log line; set to 0 to disable

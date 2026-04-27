@@ -1,0 +1,5 @@
+faster-whisper>=1.0.3
+sounddevice>=0.4.6
+numpy>=1.26
+torch>=2.2
+requests>=2.31

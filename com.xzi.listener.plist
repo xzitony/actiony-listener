@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Install:
+    1. Edit the path below to match where you placed the listener.
+    2. cp com.xzi.listener.plist ~/Library/LaunchAgents/
+    3. launchctl load ~/Library/LaunchAgents/com.xzi.listener.plist
+    4. tail -f ~/.listener/listener.log
+
+  Uninstall:
+    launchctl unload ~/Library/LaunchAgents/com.xzi.listener.plist
+-->
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.xzi.listener</string>
+
+    <key>ProgramArguments</key>
+    <array>
+        <string>/REPLACE/WITH/PATH/TO/listener/.venv/bin/python</string>
+        <string>/REPLACE/WITH/PATH/TO/listener/src/listener.py</string>
+        <string>--config</string>
+        <string>/REPLACE/WITH/PATH/TO/listener/config.toml</string>
+    </array>
+
+    <key>WorkingDirectory</key>
+    <string>/REPLACE/WITH/PATH/TO/listener</string>
+
+    <key>RunAtLoad</key>
+    <true/>
+
+    <key>KeepAlive</key>
+    <true/>
+
+    <key>StandardOutPath</key>
+    <string>/Users/USERNAME/.listener/listener.log</string>
+
+    <key>StandardErrorPath</key>
+    <string>/Users/USERNAME/.listener/listener.err</string>
+</dict>
+</plist>
