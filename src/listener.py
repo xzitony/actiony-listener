@@ -74,6 +74,11 @@ class Config:
     ollama_model: str = "qwen2.5:14b"
     extraction_prompt_path: str = "prompts/extract.txt"
 
+    # calendar service (optional — degrades gracefully if unavailable)
+    calendar_service_url: str = "http://127.0.0.1:8765"
+    calendar_enabled: bool = True
+    calendar_timeout_seconds: float = 2.0
+
     # output
     db_path: str = "~/.listener/items.db"
     write_to_reminders: bool = True
@@ -294,6 +299,10 @@ class ActionItem:
     confidence: float
     transcript: str
     captured_at: str
+    meeting_id: Optional[str] = None
+    meeting_title: Optional[str] = None
+    meeting_organizer: Optional[str] = None
+    meeting_attendees: Optional[str] = None  # JSON-encoded list
 
 
 class Extractor:
@@ -308,9 +317,22 @@ class Extractor:
         self.system_prompt = prompt_path.read_text(encoding="utf-8")
         log.info("Loaded extraction prompt from %s", prompt_path)
 
-    def extract(self, transcript: str) -> list[ActionItem]:
+    def extract(self, transcript: str, meeting: Optional["MeetingContext"] = None) -> list[ActionItem]:
         if not transcript.strip():
             return []
+
+        # Augment the system prompt with current meeting context if present.
+        # This lets the LLM resolve pronouns ("he", "him", "her") to actual people.
+        system_content = self.system_prompt
+        if meeting is not None:
+            system_content = (
+                f"Current meeting context:\n{meeting.for_prompt()}\n\n"
+                "Use this context to resolve pronouns and ambiguous references. "
+                "If the speaker says 'follow up with him' and there is one likely person, "
+                "use their name in the task.\n\n"
+                + self.system_prompt
+            )
+
         url = f"{self.cfg.ollama_url}/api/chat"
         payload = {
             "model": self.cfg.ollama_model,
@@ -318,7 +340,7 @@ class Extractor:
             "format": "json",
             "options": {"temperature": 0.1},
             "messages": [
-                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": system_content},
                 {"role": "user", "content": transcript},
             ],
         }
@@ -339,6 +361,13 @@ class Extractor:
         items_raw = data.get("items", []) if isinstance(data, dict) else []
         now = datetime.now(timezone.utc).isoformat()
         items: list[ActionItem] = []
+
+        # Pre-encode meeting fields once
+        meeting_id = meeting.id if meeting else None
+        meeting_title = meeting.title if meeting else None
+        meeting_organizer = meeting.organizer if meeting else None
+        meeting_attendees = json.dumps(meeting.attendees) if meeting else None
+
         for it in items_raw:
             if not isinstance(it, dict):
                 continue
@@ -358,9 +387,106 @@ class Extractor:
                     confidence=max(0.0, min(1.0, conf)),
                     transcript=transcript,
                     captured_at=now,
+                    meeting_id=meeting_id,
+                    meeting_title=meeting_title,
+                    meeting_organizer=meeting_organizer,
+                    meeting_attendees=meeting_attendees,
                 )
             )
         return items
+
+
+# ---------- calendar service client ----------
+
+@dataclass
+class MeetingContext:
+    id: str
+    title: str
+    organizer: Optional[str]
+    organizer_email: Optional[str]
+    attendees: list[dict]  # list of {name, email, is_organizer, is_current_user}
+    location: Optional[str]
+    calendar_name: Optional[str]
+    start: str
+    end: str
+
+    def attendee_summary(self) -> str:
+        """Compact human-readable attendee list, excluding the current user."""
+        names = []
+        for a in self.attendees:
+            if a.get("is_current_user"):
+                continue
+            name = a.get("name") or a.get("email")
+            if name:
+                names.append(name)
+        if not names:
+            return ""
+        if len(names) <= 4:
+            return ", ".join(names)
+        return f"{', '.join(names[:3])}, and {len(names) - 3} others"
+
+    def for_prompt(self) -> str:
+        """Format meeting context for the LLM extraction prompt."""
+        parts = [f"Meeting: {self.title}"]
+        if self.organizer:
+            parts.append(f"Organizer: {self.organizer}")
+        att = self.attendee_summary()
+        if att:
+            parts.append(f"Other attendees: {att}")
+        if self.location:
+            parts.append(f"Location: {self.location}")
+        return "\n".join(parts)
+
+
+class CalendarClient:
+    """Thin client for the local calendar service. Fails open — if the service is
+    unreachable, returns None and logs a warning."""
+
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self._warned_unreachable = False
+
+    def current_meeting(self) -> Optional[MeetingContext]:
+        if not self.cfg.calendar_enabled:
+            return None
+        url = f"{self.cfg.calendar_service_url}/current-meeting"
+        try:
+            r = requests.get(url, timeout=self.cfg.calendar_timeout_seconds)
+            if r.status_code == 503:
+                # Service is up but doesn't have permission yet
+                if not self._warned_unreachable:
+                    log.warning("Calendar service running but has no Calendar permission. Items will not be tagged.")
+                    self._warned_unreachable = True
+                return None
+            r.raise_for_status()
+        except requests.RequestException:
+            if not self._warned_unreachable:
+                log.warning(
+                    "Calendar service unreachable at %s. Items will not be tagged with "
+                    "meeting context. (This warning logs once per daemon run.)",
+                    self.cfg.calendar_service_url,
+                )
+                self._warned_unreachable = True
+            return None
+
+        data = r.json()
+        if data is None:
+            return None
+        try:
+            return MeetingContext(
+                id=data.get("id", ""),
+                title=data.get("title", "(no title)"),
+                organizer=data.get("organizer"),
+                organizer_email=data.get("organizer_email"),
+                attendees=data.get("attendees", []),
+                location=data.get("location"),
+                calendar_name=data.get("calendar_name"),
+                start=data.get("start", ""),
+                end=data.get("end", ""),
+            )
+        except Exception as e:
+            log.error("Failed to parse meeting response: %s", e)
+            return None
 
 
 # ---------- output: SQLite + Reminders ----------
@@ -387,13 +513,34 @@ class Store:
             )
             """
         )
+        # Schema migration — add meeting columns if missing
+        self._migrate()
         self.conn.commit()
         log.info("SQLite store at %s", self.path)
+
+    def _migrate(self) -> None:
+        cols = {row[1] for row in self.conn.execute("PRAGMA table_info(items)")}
+        migrations = [
+            ("meeting_id", "ALTER TABLE items ADD COLUMN meeting_id TEXT"),
+            ("meeting_title", "ALTER TABLE items ADD COLUMN meeting_title TEXT"),
+            ("meeting_organizer", "ALTER TABLE items ADD COLUMN meeting_organizer TEXT"),
+            ("meeting_attendees", "ALTER TABLE items ADD COLUMN meeting_attendees TEXT"),
+        ]
+        for col, sql in migrations:
+            if col not in cols:
+                log.info("Migrating items table: adding %s", col)
+                self.conn.execute(sql)
 
     def save(self, item: ActionItem, routed: bool) -> None:
         with self._lock:
             self.conn.execute(
-                "INSERT OR REPLACE INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                """
+                INSERT OR REPLACE INTO items
+                (id, task, context, due_hint, confidence, transcript, captured_at,
+                 routed_to_reminders, meeting_id, meeting_title, meeting_organizer,
+                 meeting_attendees)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
                 (
                     item.id,
                     item.task,
@@ -403,6 +550,10 @@ class Store:
                     item.transcript,
                     item.captured_at,
                     1 if routed else 0,
+                    item.meeting_id,
+                    item.meeting_title,
+                    item.meeting_organizer,
+                    item.meeting_attendees,
                 ),
             )
             self.conn.commit()
@@ -421,6 +572,11 @@ class RemindersRouter:
         body_parts = [item.context]
         if item.due_hint:
             body_parts.append(f"Due hint: {item.due_hint}")
+        if item.meeting_title:
+            mtg = f"From: {item.meeting_title}"
+            if item.meeting_organizer:
+                mtg += f" (organized by {item.meeting_organizer})"
+            body_parts.append(mtg)
         body_parts.append(f"Confidence: {item.confidence:.2f}")
         body = "\n".join(p for p in body_parts if p)
         # AppleScript with proper string escaping
@@ -459,6 +615,7 @@ def processing_worker(
     seg_queue: "queue.Queue[np.ndarray]",
     transcriber: Transcriber,
     extractor: Extractor,
+    calendar: CalendarClient,
     store: Store,
     reminders: RemindersRouter,
     stop_event: threading.Event,
@@ -477,8 +634,13 @@ def processing_worker(
                 continue
             log.info("Transcribed (%.1fs): %s", t_trans, transcript)
 
+            # Fetch current meeting context (fails open — None if service unavailable)
+            meeting = calendar.current_meeting()
+            if meeting is not None:
+                log.info("  meeting: %s", meeting.title)
+
             t1 = time.time()
-            items = extractor.extract(transcript)
+            items = extractor.extract(transcript, meeting=meeting)
             t_ext = time.time() - t1
             if items:
                 log.info("Extracted %d item(s) in %.1fs.", len(items), t_ext)
@@ -493,7 +655,8 @@ def processing_worker(
                 routed = reminders.push(item)
                 store.save(item, routed)
                 marker = "→reminders" if routed else "→db only"
-                log.info("  • [%s] %s (conf %.2f)", marker, item.task, item.confidence)
+                tag = f" [{item.meeting_title}]" if item.meeting_title else ""
+                log.info("  • [%s] %s (conf %.2f)%s", marker, item.task, item.confidence, tag)
         except Exception:
             log.exception("Worker error; continuing.")
 
@@ -524,6 +687,7 @@ def main() -> None:
     segmenter = Segmenter(cfg)
     transcriber = Transcriber(cfg)
     extractor = Extractor(cfg)
+    calendar = CalendarClient(cfg)
     store = Store(cfg)
     reminders = RemindersRouter(cfg)
 
@@ -538,7 +702,7 @@ def main() -> None:
 
     worker = threading.Thread(
         target=processing_worker,
-        args=(cfg, seg_q, transcriber, extractor, store, reminders, stop_event),
+        args=(cfg, seg_q, transcriber, extractor, calendar, store, reminders, stop_event),
         daemon=True,
     )
     worker.start()

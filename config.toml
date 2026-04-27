@@ -7,7 +7,7 @@ sample_rate = 16000        # Whisper expects 16k; do not change
 block_seconds = 0.5
 
 # ---------- VAD ----------
-vad_threshold = 0.35        # raise toward 0.6-0.7 if it's triggering on noise
+vad_threshold = 0.5        # raise toward 0.6-0.7 if it's triggering on noise
 min_speech_seconds = 0.5
 max_segment_seconds = 45.0
 silence_seconds = 1.2      # silence before closing a segment
@@ -23,6 +23,14 @@ whisper_language = "en"
 ollama_url = "http://localhost:11434"
 ollama_model = "qwen2.5:14b"   # 9GB-ish at Q4. Bump to "qwen2.5:32b" for better edge cases.
 extraction_prompt_path = "prompts/extract.txt"
+
+# ---------- calendar service (optional) ----------
+# Local HTTP service that exposes macOS Calendar (EventKit) data. When available, captured
+# items get tagged with the meeting that was happening at the time. Service runs separately;
+# see calendar-service/README.md. Daemon degrades gracefully if the service is unreachable.
+calendar_service_url = "http://127.0.0.1:8765"
+calendar_enabled = true
+calendar_timeout_seconds = 2.0
 
 # ---------- output ----------
 db_path = "~/.listener/items.db"

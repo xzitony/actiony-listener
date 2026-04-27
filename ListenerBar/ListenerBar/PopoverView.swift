@@ -23,39 +23,69 @@ struct PopoverView: View {
     }
 
     private var header: some View {
-        HStack {
-            Circle()
-                .fill(store.daemonRunning ? Color.green : Color.secondary)
-                .frame(width: 8, height: 8)
-            Text(store.daemonRunning ? "Listening" : "Daemon not running")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(.secondary)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Circle()
+                    .fill(store.daemonRunning ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(store.daemonRunning ? "Listening" : "Daemon not running")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.secondary)
 
-            Spacer()
+                Spacer()
 
-            if store.daemonRunning {
-                Button {
-                    store.stopDaemon()
-                } label: {
-                    Label("Stop", systemImage: "stop.fill")
-                        .font(.system(size: 11, weight: .medium))
+                if store.daemonRunning {
+                    Button {
+                        store.stopDaemon()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                    .controlSize(.small)
+                } else {
+                    Button {
+                        store.startDaemon()
+                    } label: {
+                        Label("Start", systemImage: "play.fill")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-                .controlSize(.small)
-            } else {
-                Button {
-                    store.startDaemon()
-                } label: {
-                    Label("Start", systemImage: "play.fill")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
+
+            HStack(spacing: 6) {
+                Image(systemName: calendarIconName)
+                    .font(.system(size: 9))
+                    .foregroundColor(calendarIconColor)
+                Text(store.calendarServiceStatus.label)
+                    .font(.system(size: 10))
+                    .foregroundColor(.secondary)
+                Spacer()
+            }
+            .padding(.leading, 1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private var calendarIconName: String {
+        switch store.calendarServiceStatus {
+        case .running: return "calendar.badge.checkmark"
+        case .noPermission: return "calendar.badge.exclamationmark"
+        case .unreachable: return "calendar"
+        case .unknown: return "calendar"
+        }
+    }
+
+    private var calendarIconColor: Color {
+        switch store.calendarServiceStatus {
+        case .running: return .green
+        case .noPermission: return .orange
+        case .unreachable, .unknown: return .secondary
+        }
     }
 
     private var emptyState: some View {
@@ -184,6 +214,17 @@ struct ItemRow: View {
                         .lineLimit(expanded ? nil : 2)
                         .multilineTextAlignment(.leading)
 
+                    if let mtg = item.meetingTitle, !mtg.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 9))
+                            Text(mtg)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(.accentColor.opacity(0.8))
+                    }
+
                     HStack(spacing: 6) {
                         Text(Self.relativeFormatter.localizedString(for: item.capturedAt, relativeTo: Date()))
                             .font(.system(size: 10))
@@ -202,6 +243,13 @@ struct ItemRow: View {
             }
 
             if expanded {
+                if let org = item.meetingOrganizer, !org.isEmpty {
+                    Text("Organizer: \(org)")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                        .padding(.leading, 21)
+                        .padding(.top, 2)
+                }
                 if let ctx = item.context, !ctx.isEmpty {
                     Text(ctx)
                         .font(.system(size: 11))

@@ -12,6 +12,8 @@ struct Item: Identifiable, Equatable {
     let transcript: String?
     let capturedAt: Date
     let routedToReminders: Bool
+    let meetingTitle: String?
+    let meetingOrganizer: String?
 }
 
 struct DaemonConfig: Codable {
@@ -28,16 +30,35 @@ struct DaemonConfig: Codable {
     )
 }
 
+enum CalendarServiceStatus: Equatable {
+    case unknown
+    case unreachable               // service isn't running
+    case noPermission              // service is running but Calendar TCC not granted
+    case running(activeCalendars: Int)
+
+    var label: String {
+        switch self {
+        case .unknown: return "Calendar: checking..."
+        case .unreachable: return "Calendar service: not running"
+        case .noPermission: return "Calendar service: needs permission"
+        case .running(let n): return n == 1 ? "Calendar: 1 active" : "Calendar: \(n) active"
+        }
+    }
+}
+
 @MainActor
 final class ItemStore: ObservableObject {
     @Published var items: [Item] = []
     @Published var daemonRunning: Bool = false
+    @Published var calendarServiceStatus: CalendarServiceStatus = .unknown
+    @Published var calendarServiceCount: Int = 0
     @Published var lastError: String?
     @Published var daemonConfig: DaemonConfig = .defaults
     @Published var launchStatus: String?
 
     private var db: OpaquePointer?
     private var pollTimer: Timer?
+    private var calendarHealthTimer: Timer?
     private var lastModified: Date = .distantPast
 
     private let dbPath: String = {
@@ -64,6 +85,7 @@ final class ItemStore: ObservableObject {
     init() {
         loadDaemonConfig()
         startPolling()
+        startCalendarHealthCheck()
     }
 
     nonisolated deinit {
@@ -77,6 +99,45 @@ final class ItemStore: ObservableObject {
             Task { @MainActor in self?.refresh() }
         }
         refresh()
+    }
+
+    func startCalendarHealthCheck() {
+        // Check every 10s. Calendar service is unlikely to flap; this is just a "is it up" signal.
+        calendarHealthTimer = Timer.scheduledTimer(withTimeInterval: 10.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refreshCalendarHealth() }
+        }
+        refreshCalendarHealth()
+    }
+
+    func refreshCalendarHealth() {
+        let url = URL(string: "http://127.0.0.1:8765/health")!
+        var req = URLRequest(url: url)
+        req.timeoutInterval = 1.5
+        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+            Task { @MainActor in
+                guard let self = self else { return }
+                if error != nil {
+                    self.calendarServiceStatus = .unreachable
+                    self.calendarServiceCount = 0
+                    return
+                }
+                guard let data = data,
+                      let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                    self.calendarServiceStatus = .unreachable
+                    self.calendarServiceCount = 0
+                    return
+                }
+                let granted = (json["permission_granted"] as? Bool) ?? false
+                let count = (json["calendars_count"] as? Int) ?? 0
+                if !granted {
+                    self.calendarServiceStatus = .noPermission
+                    self.calendarServiceCount = 0
+                } else {
+                    self.calendarServiceStatus = .running(activeCalendars: count)
+                    self.calendarServiceCount = count
+                }
+            }
+        }.resume()
     }
 
     func refresh() {
@@ -126,7 +187,8 @@ final class ItemStore: ObservableObject {
         guard let db = db else { return }
 
         let sql = """
-        SELECT id, task, context, due_hint, confidence, transcript, captured_at, routed_to_reminders
+        SELECT id, task, context, due_hint, confidence, transcript, captured_at,
+               routed_to_reminders, meeting_title, meeting_organizer
         FROM items
         ORDER BY captured_at DESC
         LIMIT 200;
@@ -150,6 +212,8 @@ final class ItemStore: ObservableObject {
             let transcript = sqlite3_column_text(stmt, 5).map { String(cString: $0) }
             let capturedAtStr = String(cString: sqlite3_column_text(stmt, 6))
             let routed = sqlite3_column_int(stmt, 7) == 1
+            let meetingTitle = sqlite3_column_text(stmt, 8).map { String(cString: $0) }
+            let meetingOrganizer = sqlite3_column_text(stmt, 9).map { String(cString: $0) }
 
             let date = isoFormatter.date(from: capturedAtStr)
                 ?? isoFormatterNoFrac.date(from: capturedAtStr)
@@ -163,7 +227,9 @@ final class ItemStore: ObservableObject {
                 confidence: confidence,
                 transcript: transcript,
                 capturedAt: date,
-                routedToReminders: routed
+                routedToReminders: routed,
+                meetingTitle: meetingTitle,
+                meetingOrganizer: meetingOrganizer
             ))
         }
 
